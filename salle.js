@@ -1,6 +1,7 @@
 /* Pignon sur rue : jouer sur plusieurs appareils.
-   Le poste de l'animateur garde la partie et la publie ; chaque équipe lit la partie et envoie ses décisions.
-   Le service en ligne (Supabase) ne fait que transmettre. Aucune donnée personnelle n'y passe. */
+   Le poste de l'animateur garde la partie et la publie. Chaque équipe entre avec son propre code,
+   suit la partie et partage ses décisions entre coéquipiers. Le service en ligne (Supabase) ne fait que transmettre.
+   Les prénoms et les notes des étudiants restent sur le poste de l'animateur : ils ne passent jamais par ici. */
 (() => {
   const SERVICE = 'https://juskkbqrprgyxcmspqer.supabase.co/rest/v1/rpc/';
   const CLE = 'sb_publishable_mQe4ZLJdkH4wvIjTsY3f3g_eyTm2k8_'; // clé publique, prévue pour figurer dans la page
@@ -10,46 +11,59 @@
     if (!r.ok) throw new Error('service ' + r.status);
     return r.json();
   };
-  // Ce que les équipes reçoivent : toute la partie, sans les décisions en cours des autres.
-  const publique = g => ({ ...g, cur: { ...g.cur, dec: {} } });
+  // Ce que les équipes reçoivent : la partie sans les décisions en cours ni le cap stratégique des autres.
+  const publique = g => ({ ...g, teams: g.teams.map(t => ({ ...t, cap: '' })), cur: { ...g.cur, dec: {} } });
   const LETTRES = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // sans 0, O, 1, I : le code se dicte à voix haute
   const hasard = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), x => LETTRES[x % LETTRES.length]).join('');
+  // La fiche d'une équipe : ce qu'elle choisit elle-même, hors décisions de période.
+  const ficheDe = t => ({ nom: t.name, mot: t.mot || '', cap: t.cap || '' });
+  const poser = (t, f, nomOuvert) => {
+    if (!f || typeof f !== 'object') return;
+    if (nomOuvert && String(f.nom || '').trim()) t.name = String(f.nom).slice(0, 28);
+    t.mot = String(f.mot || '').slice(0, 140); t.cap = String(f.cap || '').slice(0, 1500);
+  };
 
   window.Salle = {
+    attente: false, // vrai pendant l'animation d'ouverture sur l'écran de l'animateur
     // Le code animateur : 'ok', 'non', 'vide' (aucun code défini pour l'instant) ou 'panne'.
     async maitre(code) { try { return await appel('psr_maitre', { p_code: code }); } catch { return 'panne'; } },
     // Définit le code animateur (la première fois) ou le change (il faut l'ancien).
     async definir(ancien, nouveau) { try { return (await appel('psr_maitre_definir', { p_ancien: ancien, p_nouveau: nouveau })) ? 'ok' : 'non'; } catch { return 'panne'; } },
-    // L'animateur ouvre sa partie aux équipes : le service exige son code.
+    // L'animateur ouvre sa partie : le service exige son code et enregistre un code par équipe jouée par des personnes.
     async ouvrir(g, maitre) {
       const secret = hasard(32);
       try {
         for (let essai = 0; essai < 4; essai++) {
-          const code = hasard(5), r = await appel('psr_creer', { p_code: code, p_secret: secret, p_etat: publique(g), p_maitre: maitre || '' });
-          if (r === 'ok') return { ok: true, code, secret };
+          const code = hasard(5), acces = g.teams.map(t => t.kind === 'human' ? hasard(6) : null);
+          const r = await appel('psr_creer', { p_code: code, p_secret: secret, p_etat: publique(g), p_maitre: maitre || '', p_acces: acces });
+          if (r === 'ok') return { ok: true, code, secret, acces };
           if (r === 'refus') return { ok: false, err: 'Ouvrir une partie aux équipes demande le code animateur. Verrouillez ce poste, puis entrez de nouveau avec le code.' };
         }
       } catch { /* même message */ }
       return { ok: false, err: PANNE };
     },
-    // Une équipe regarde si la partie existe avant de choisir sa boutique.
-    async voir(code) {
-      if (!/^[A-Z0-9]{4,8}$/.test(code)) return { ok: false, err: 'Le code compte 5 lettres ou chiffres.' };
+    // Une équipe entre avec son code.
+    async entrer(acces) {
+      if (!/^[A-Z0-9]{6}$/.test(acces)) return { ok: false, err: 'Le code d’équipe compte 6 lettres ou chiffres.' };
       try {
-        const r = await appel('psr_lire', { p_code: code, p_version: 0 });
-        return r && r.etat ? { ok: true, etat: r.etat, version: r.version } : { ok: false, err: 'Aucune partie avec ce code.' };
+        const r = await appel('psr_entrer', { p_acces: acces });
+        return r && r.etat ? { ok: true, etat: r.etat, equipe: r.equipe, fiche: r.fiche } : { ok: false, err: 'Aucune équipe avec ce code.' };
       } catch { return { ok: false, err: PANNE }; }
     },
+    poser,
     // Boucle de synchronisation, lancée par le jeu tant qu'une partie partagée est en cours.
     brancher({ lire, up, say, net, net1 }) {
       if (!lire().salle) return;
-      let fini = false, occupe = false, pannes = 0, version = 0, dernier = '', periode = -1, vus = {};
+      let fini = false, occupe = false, pannes = 0;
+      let version = 0, dernier = '', periode = -1, vus = {}, fichesVues = {};      // animateur
+      let majDec = null, envoye = '', majFiche = null, ficheEnvoyee = null;        // équipe
       const tour = async () => {
         if (occupe || fini) return;
         occupe = true;
         try {
           const S = lire(), s = S.salle;
           if (!s || !S.g) return;
+          const t = S.g.rounds.length;
           if (s.role === 'hote') {
             const p = publique(S.g), j = JSON.stringify(p);
             if (j !== dernier && !window.Salle.attente) { // pas pendant l'animation d'ouverture : la TV montre les résultats en premier
@@ -59,35 +73,55 @@
               }
               dernier = j;
             }
-            const t = S.g.rounds.length;
             if (t !== periode) { periode = t; vus = {}; }
-            const recus = await appel('psr_decisions', { p_code: s.code, p_secret: s.secret, p_periode: t });
-            const neufs = recus.filter(x => vus[x.equipe] !== x.maj);
-            if (neufs.length && !fini) up(e => {
-              if (!e.g || e.g.rounds.length !== t) return;
-              for (const x of neufs) if (e.g.teams[x.equipe]?.kind === 'human') { e.g.cur.dec[x.equipe] = x.dec; e.g.cur.done[x.equipe] = true; }
+            const r = await appel('psr_releve', { p_code: s.code, p_secret: s.secret, p_periode: t });
+            if (!r || fini) return;
+            const decs = r.decs.filter(x => vus[x.equipe] !== x.maj), fiches = r.fiches.filter(x => fichesVues[x.equipe] !== x.maj);
+            if (decs.length || fiches.length) up(e => {
+              if (!e.g) return;
+              const humaine = x => e.g.teams[x.equipe]?.kind === 'human';
+              for (const x of fiches) if (humaine(x)) poser(e.g.teams[x.equipe], x.fiche, !e.g.rounds.length); // le nom se choisit avant la première ouverture
+              if (e.g.rounds.length === t) for (const x of decs) if (humaine(x)) { e.g.cur.dec[x.equipe] = x.dec; e.g.cur.done[x.equipe] = true; }
               const g = net1(e.g); if (g) e.g = g; // mêmes garde-fous que pour une sauvegarde chargée
             });
-            neufs.forEach(x => { vus[x.equipe] = x.maj; });
+            decs.forEach(x => { vus[x.equipe] = x.maj; }); fiches.forEach(x => { fichesVues[x.equipe] = x.maj; });
           } else {
-            if (s.envoi) {
-              const envoi = JSON.stringify(s.envoi);
-              if (await appel('psr_decider', { p_code: s.code, p_periode: s.envoi.t, p_equipe: s.team, p_dec: s.envoi.dec }))
-                up(e => { if (e.salle?.envoi && JSON.stringify(e.salle.envoi) === envoi) e.salle.envoi = null; });
+            const u = s.team;
+            if (t !== periode) { periode = t; majDec = null; envoye = ''; }
+            // 1. ce que cette équipe a changé ici part vers ses coéquipiers (et vers l'animateur une fois validé)
+            const dec = S.g.cur.dec[u], etat = dec ? JSON.stringify([dec, !!S.g.cur.done[u]]) : '';
+            if (etat && etat !== envoye) {
+              const m = await appel('psr_brouillon', { p_acces: s.acces, p_periode: t, p_dec: dec, p_valide: !!S.g.cur.done[u] });
+              if (m) { majDec = m; envoye = etat; }
             }
-            const r = await appel('psr_lire', { p_code: s.code, p_version: version });
+            const fiche = JSON.stringify(ficheDe(S.g.teams[u]));
+            if (ficheEnvoyee === null) ficheEnvoyee = fiche;
+            else if (fiche !== ficheEnvoyee) {
+              const m = await appel('psr_fiche', { p_acces: s.acces, p_fiche: ficheDe(S.g.teams[u]) });
+              if (m) { majFiche = m; ficheEnvoyee = fiche; }
+            }
+            // 2. ce qui vient de l'animateur et des coéquipiers
+            const r = await appel('psr_suivre', { p_acces: s.acces, p_version: version, p_periode: t });
             if (r == null) { fini = true; say('Cette partie n’est plus en ligne.'); return; }
-            if (r.etat && !fini) {
-              const g = net(r.etat);
-              if (g) up(e => {
-                if (e.salle?.role !== 'equipe') return;
-                const u = e.salle.team, avant = e.g, meme = !!avant && avant.rounds.length === g.rounds.length;
+            if (fini) return;
+            const g = r.etat ? net(r.etat) : null;
+            const decNeuve = r.maj && r.maj !== majDec && (!g || g.rounds.length === t);
+            const ficheNeuve = r.maj_fiche && r.maj_fiche !== majFiche;
+            if (g || decNeuve || ficheNeuve) up(e => {
+              if (e.salle?.role !== 'equipe' || !e.g) return;
+              if (g) {
+                const avant = e.g, meme = avant.rounds.length === g.rounds.length;
                 if (meme) { if (avant.cur.dec[u]) g.cur.dec[u] = avant.cur.dec[u]; g.cur.done[u] = !!avant.cur.done[u] || !!g.cur.done[u]; }
+                poser(g.teams[u], ficheDe(avant.teams[u]), !g.rounds.length); // la saisie en cours de l'équipe l'emporte sur l'écho de l'animateur
                 e.g = g;
                 if (!meme) Object.assign(e, { team: u, open: false, step: 0, tab: g.rounds.length ? 'res' : 'dec' });
-              });
-              version = r.version;
-            }
+              }
+              if (decNeuve && e.g.rounds.length === t) { e.g.cur.dec[u] = r.dec; e.g.cur.done[u] = !!r.valide; }
+              if (ficheNeuve) poser(e.g.teams[u], r.fiche, !e.g.rounds.length);
+            });
+            if (g) version = r.version;
+            if (decNeuve) { majDec = r.maj; envoye = JSON.stringify([r.dec, !!r.valide]); }
+            if (ficheNeuve) { majFiche = r.maj_fiche; ficheEnvoyee = null; } // repart de ce qui vient d'arriver, sans le renvoyer
           }
           if (pannes >= 4) say('Connexion rétablie.');
           pannes = 0;
