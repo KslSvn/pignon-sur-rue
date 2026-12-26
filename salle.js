@@ -11,16 +11,17 @@
     if (!r.ok) throw new Error('service ' + r.status);
     return r.json();
   };
-  // Ce que les équipes reçoivent : la partie sans les décisions en cours ni le cap stratégique des autres.
-  const publique = g => ({ ...g, teams: g.teams.map(t => ({ ...t, cap: '' })), cur: { ...g.cur, dec: {} } });
+  // Ce que les équipes reçoivent : la partie sans les décisions en cours, ni le cap et les produits complémentaires des autres.
+  const publique = g => ({ ...g, teams: g.teams.map(t => ({ ...t, cap: '', prod: null })), cur: { ...g.cur, dec: {} } });
   const LETTRES = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // sans 0, O, 1, I : le code se dicte à voix haute
   const hasard = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), x => LETTRES[x % LETTRES.length]).join('');
   // La fiche d'une équipe : ce qu'elle choisit elle-même, hors décisions de période.
-  const ficheDe = t => ({ nom: t.name, mot: t.mot || '', cap: t.cap || '' });
+  const ficheDe = t => ({ nom: t.name, mot: t.mot || '', cap: t.cap || '', prod: t.prod || null });
   const poser = (t, f, nomOuvert) => {
     if (!f || typeof f !== 'object') return;
     if (nomOuvert && String(f.nom || '').trim()) t.name = String(f.nom).slice(0, 28);
     t.mot = String(f.mot || '').slice(0, 140); t.cap = String(f.cap || '').slice(0, 1500);
+    if (f.prod && typeof f.prod === 'object') t.prod = f.prod; // nettoyé ensuite par le jeu
   };
 
   window.Salle = {
