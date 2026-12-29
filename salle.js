@@ -28,6 +28,8 @@
     attente: false, // vrai pendant l'animation d'ouverture sur l'écran de l'animateur
     // Le code animateur : 'ok', 'non', 'vide' (aucun code défini pour l'instant) ou 'panne'.
     async maitre(code) { try { return await appel('psr_maitre', { p_code: code }); } catch { return 'panne'; } },
+    // Le corrigé du journal : gardé par le service, il n'est remis que contre le code animateur. Le corrigé, 'non' ou 'panne'.
+    async corrige(code) { try { return (await appel('psr_corrige', { p_maitre: code || '' })) ?? 'non'; } catch { return 'panne'; } },
     // Définit le code animateur (la première fois) ou le change (il faut l'ancien).
     async definir(ancien, nouveau) { try { return (await appel('psr_maitre_definir', { p_ancien: ancien, p_nouveau: nouveau })) ? 'ok' : 'non'; } catch { return 'panne'; } },
     // L'animateur ouvre sa partie : le service exige son code et enregistre un code par équipe jouée par des personnes.
