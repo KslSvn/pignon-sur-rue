@@ -52,11 +52,13 @@
       } catch { return { ok: false, err: PANNE }; }
     },
     poser,
+    // L'animateur accepte ou écarte une difficulté proposée par Claude. Vrai si la réponse est enregistrée.
+    async repondre(s, id, accepte) { try { return await appel('psr_repondre', { p_code: s.code, p_secret: s.secret, p_id: id, p_accepte: accepte }) === true; } catch { return false; } },
     // Boucle de synchronisation, lancée par le jeu tant qu'une partie partagée est en cours.
     brancher({ lire, up, say, net, net1 }) {
       if (!lire().salle) return;
       let fini = false, occupe = false, pannes = 0;
-      let version = 0, dernier = '', periode = -1, vus = {}, fichesVues = {};      // animateur
+      let version = 0, dernier = '', periode = -1, vus = {}, fichesVues = {}, props = '', connues = 0, passage = 0;      // animateur
       let majDec = null, envoye = '', majFiche = null, ficheEnvoyee = null;        // équipe
       const tour = async () => {
         if (occupe || fini) return;
@@ -85,6 +87,15 @@
               if (e.g.rounds.length === t) for (const x of decs) if (humaine(x)) { e.g.cur.dec[x.equipe] = x.dec; e.g.cur.done[x.equipe] = true; }
               const g = net1(e.g); if (g) e.g = g; // mêmes garde-fous que pour une sauvegarde chargée
             });
+            // les difficultés proposées par Claude : affichées ici seulement, une lecture tous les deux passages
+            if (passage++ % 2 === 0) {
+              const l = await appel('psr_propositions', { p_code: s.code, p_secret: s.secret }), j = JSON.stringify(l);
+              if (l && !fini && j !== props) {
+                props = j; up(e => { e.props = l; });
+                const max = Math.max(0, ...l.filter(x => x.statut === 'proposee').map(x => x.id));
+                if (max > connues) { connues = max; say('Une proposition vous attend dans l’onglet Animateur.'); }
+              }
+            }
             decs.forEach(x => { vus[x.equipe] = x.maj; }); fiches.forEach(x => { fichesVues[x.equipe] = x.maj; });
           } else {
             const u = s.team;
@@ -108,11 +119,14 @@
             const g = r.etat ? net(r.etat) : null;
             const decNeuve = r.maj && r.maj !== majDec && (!g || g.rounds.length === t);
             const ficheNeuve = r.maj_fiche && r.maj_fiche !== majFiche;
+            // une contrainte ajoutée après la validation : l'équipe concernée doit revoir ses décisions
+            const cle = c => c.name + '|' + c.text, la = (S.g.cur.ctr || []).map(cle);
+            const ajout = g && g.rounds.length === t && !g.cur.done[u] ? (g.cur.ctr || []).filter(c => (c.eq == null || c.eq === u) && !la.includes(cle(c))) : [];
             if (g || decNeuve || ficheNeuve) up(e => {
               if (e.salle?.role !== 'equipe' || !e.g) return;
               if (g) {
                 const avant = e.g, meme = avant.rounds.length === g.rounds.length;
-                if (meme) { if (avant.cur.dec[u]) g.cur.dec[u] = avant.cur.dec[u]; g.cur.done[u] = !!avant.cur.done[u] || !!g.cur.done[u]; }
+                if (meme) { if (avant.cur.dec[u]) g.cur.dec[u] = avant.cur.dec[u]; g.cur.done[u] = !ajout.length && !!avant.cur.done[u] || !!g.cur.done[u]; }
                 poser(g.teams[u], ficheDe(avant.teams[u]), !g.rounds.length); // la saisie en cours de l'équipe l'emporte sur l'écho de l'animateur
                 e.g = g;
                 if (!meme) Object.assign(e, { team: u, open: false, step: 0, tab: g.rounds.length ? 'res' : 'dec' });
@@ -120,6 +134,7 @@
               if (decNeuve && e.g.rounds.length === t) { e.g.cur.dec[u] = r.dec; e.g.cur.done[u] = !!r.valide; }
               if (ficheNeuve) poser(e.g.teams[u], r.fiche, !e.g.rounds.length);
             });
+            if (ajout.length && version) say('Nouvelle contrainte : ' + ajout.map(c => c.name).join(', ') + '. Revoyez vos décisions.');
             if (g) version = r.version;
             if (decNeuve) { majDec = r.maj; envoye = JSON.stringify([r.dec, !!r.valide]); }
             if (ficheNeuve) { majFiche = r.maj_fiche; ficheEnvoyee = null; } // repart de ce qui vient d'arriver, sans le renvoyer
